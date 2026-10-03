@@ -207,26 +207,46 @@ See puzzles.md for the plaintexts and operation chains.
 
 
 
+
 # 7.2 Critique the AI Code
 
-The core cryptography in ai_crypto.py is sound: it uses AES-256-GCM (an authenticated mode, avoiding the ECB pattern leakage from Part 1.3), a fresh random salt and nonce for every encryption (the IV randomness from Part 1.2), and scrypt to stretch the password into a key (like -pbkdf2 in Part 1.1). GCM's tag also gives integrity, like the HMAC in Part 2. However, the code still has the following security-relevant defects in how it handles keys, plaintext, and files.
+The core cryptography in `ai_crypto.py` is sound: it uses AES-256-GCM (an authenticated mode, avoiding the ECB pattern leakage from Part 1.3), a fresh random salt and nonce for every encryption (the IV randomness from Part 1.2), and scrypt to stretch the password into a key (like `-pbkdf2` in Part 1.1). GCM's tag also gives integrity, like the HMAC in Part 2. However, the code still has the following security-relevant defects in how it handles keys, plaintext, and files.
 
 **Defect 1: Hardcoded, publicly known password**
-What is wrong: The __main__ block hardcodes the password "correct horse battery staple" in the source code. This exact phrase comes from a famous xkcd comic and appears in every password-cracking wordlist. What an attacker could do: Anyone who reads the source code (for example, after it is pushed to GitHub) can decrypt every file encrypted with it, and an attacker running a dictionary attack against a stolen .enc file would guess it almost immediately. Lecture concept violated: Kerckhoffs's principle and key management. Security must depend only on the secrecy of the key, so the key (or the password it is derived from) must never be stored in the code alongside the algorithm. A weak, well-known passphrase also defeats the brute-force protection of the KDF.
+
+What is wrong: The `__main__` block hardcodes the password "correct horse battery staple" in the source code. This exact phrase comes from a famous xkcd comic and appears in every password-cracking wordlist.
+
+What an attacker could do: Anyone who reads the source code (for example, after it is pushed to GitHub) can decrypt every file encrypted with it, and an attacker running a dictionary attack against a stolen .enc file would guess it almost immediately.
+
+Lecture concept violated: Kerckhoffs's principle and key management. Security must depend only on the secrecy of the key, so the key (or the password it is derived from) must never be stored in the code alongside the algorithm. A weak, well-known passphrase also defeats the brute-force protection of the KDF.
 
 **Defect 2: Unverified plaintext is written to disk before authentication**
-What is wrong: decrypt_file writes decrypted chunks to a .partial file as it goes, and only checks the GCM tag at the end with finalize(). The code deletes the file if Python raises an exception, but if the process is killed, crashes, or loses power before cleanup, the unverified plaintext stays on disk, and other programs can read it while decryption is still running. What an attacker could do: GCM encrypts with counter mode, which is malleable, so an attacker who modifies the ciphertext can flip chosen bits of the plaintext. That tampered plaintext reaches disk before the tag check rejects it, and it could be read or used if cleanup never happens. Lecture concept violated: Integrity and authenticated encryption. A MAC or authentication tag must be verified before any decrypted data is used or released, as with the HMAC check in Part 2.
+
+What is wrong: `decrypt_file` writes decrypted chunks to a `.partial` file as it goes, and only checks the GCM tag at the end with `finalize()`. The code deletes the file if Python raises an exception, but if the process is killed, crashes, or loses power before cleanup, the unverified plaintext stays on disk, and other programs can read it while decryption is still running.
+
+What an attacker could do: GCM encrypts with counter mode, which is malleable, so an attacker who modifies the ciphertext can flip chosen bits of the plaintext. That tampered plaintext reaches disk before the tag check rejects it, and it could be read or used if cleanup never happens.
+
+Lecture concept violated: Integrity and authenticated encryption. A MAC or authentication tag must be verified before any decrypted data is used or released, as with the HMAC check in Part 2.
 
 **Defect 3: Output files are created with insecure permissions and a predictable temporary name**
-What is wrong: Both the encrypted output and the decrypted output are opened with open(path, "wb"), which uses the default umask (usually 0644), so
-the decrypted plaintext is readable by every user on the system. I confirmed this by running the code: the decrypted file was created with mode 0644. The temporary file name (output + ".partial") is predictable, and open() follows symbolic links.
-What an attacker could do: Another local user can read the decrypted secret directly. In a shared writable directory, an attacker could also pre-create a symlink at the predictable .partial path to make the program overwrite a different file. Lecture concept violated: Confidentiality and Linux access control (file permissions and chmod from the Linux lab). Decrypting a file must not undo its confidentiality by making the plaintext readable to other users.
+
+What is wrong: Both the encrypted output and the decrypted output are opened with `open(path, "wb")`, which uses the default umask (usually 0644), so the decrypted plaintext is readable by every user on the system. I confirmed this by running the code: the decrypted file was created with mode 0644. The temporary file name (output + `.partial`) is predictable, and `open()` follows symbolic links.
+
+What an attacker could do: Another local user can read the decrypted secret directly. In a shared writable directory, an attacker could also pre-create a symlink at the predictable `.partial` path to make the program overwrite a different file.
+
+Lecture concept violated: Confidentiality and Linux access control (file permissions and chmod from the Linux lab). Decrypting a file must not undo its confidentiality by making the plaintext readable to other users.
 
 **Defect 4: scrypt work factor below current recommendations**
-What is wrong: scrypt uses N=2^15, r=8, p=1 (about 32 MiB per guess). Current OWASP guidance for scrypt is N=2^17 with r=8 and p=1 (about 128 MiB per guess). What an attacker could do: An attacker who steals an encrypted file can run an offline brute-force attack on the password about four times faster than with the recommended setting. This weakens the protection rather than breaking it, but it matters most for the human-chosen passwords this code is designed for. Lecture concept violated: Password-based key derivation and key stretching (the purpose of -pbkdf2 in Part 1.1). The KDF's cost is what makes guessing low-entropy passwords expensive, so it should follow current guidance.
 
-**Additional hardening note:** The salt and nonce are not authenticated as associated data, and the file has no format or version marker. This is not currently exploitable, since changing the salt or nonce changes the key or the GCM computation and makes the tag check fail, but authenticating the header is standard practice and makes future format changes safer.
+What is wrong: scrypt uses N=2^15, r=8, p=1 (about 32 MiB per guess). Current OWASP guidance for scrypt is N=2^17 with r=8 and p=1 (about 128 MiB per guess).
 
+What an attacker could do: An attacker who steals an encrypted file can run an offline brute-force attack on the password about four times faster than with the recommended setting. This weakens the protection rather than breaking it, but it matters most for the human-chosen passwords this code is designed for.
+
+Lecture concept violated: Password-based key derivation and key stretching (the purpose of `-pbkdf2` in Part 1.1). The KDF's cost is what makes guessing low-entropy passwords expensive, so it should follow current guidance.
+
+**Additional hardening note**
+
+The salt and nonce are not authenticated as associated data, and the file has no format or version marker. This is not currently exploitable, since changing the salt or nonce changes the key or the GCM computation and makes the tag check fail, but authenticating the header is standard practice and makes future format changes safer.
 
 
 
