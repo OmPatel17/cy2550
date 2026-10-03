@@ -188,17 +188,6 @@ the same practical range as RSA-4096, while also being faster and producing much
 
 
 
-
-
-
-
-
-
-
-
-
-
-
 # Part 6: Decoding
 
 See puzzles.md for the plaintexts and operation chains.
@@ -208,95 +197,95 @@ See puzzles.md for the plaintexts and operation chains.
 
 
 
-
-
-
-
-
-
-
 # Part 7: Grading the Machine
 
-### 7.1 Generate Cryptographic Code
+# 7.1 Generate Cryptographic Code
+
 
 1. AI assistant used: Claude Opus 5.5
 	Exact prompt: "Write me a Python function that encrypts a file with AES."
 
 
 
-2. 7.2 Critique the AI Code
+# 7.2 Critique the AI Code
 
-The core cryptography in ai_crypto.py is sound: it uses AES-256-GCM (an authenticated mode, avoiding the ECB pattern leakage from Part 1.3), a fresh random salt
-and nonce for every encryption (the IV randomness from Part 1.2), and scrypt to stretch the password into a key (like -pbkdf2 in Part 1.1). GCM's tag also gives
-integrity, like the HMAC in Part 2. However, the code still has the following security-relevant defects in how it handles keys, plaintext, and files.
+The core cryptography in ai_crypto.py is sound: it uses AES-256-GCM (an authenticated mode, avoiding the ECB pattern leakage from Part 1.3), a fresh random salt and nonce for every encryption (the IV randomness from Part 1.2), and scrypt to stretch the password into a key (like -pbkdf2 in Part 1.1). GCM's tag also gives integrity, like the HMAC in Part 2. However, the code still has the following security-relevant defects in how it handles keys, plaintext, and files.
 
 **Defect 1: Hardcoded, publicly known password**
-What is wrong: The __main__ block hardcodes the password "correct horse battery staple" in the source code. This exact phrase comes from a famous xkcd comic and
-appears in every password-cracking wordlist.
-What an attacker could do: Anyone who reads the source code (for example, after it is pushed to GitHub) can decrypt every file encrypted with it, and an attacker
-running a dictionary attack against a stolen .enc file would guess it almost immediately.
-Lecture concept violated: Kerckhoffs's principle and key management. Security must depend only on the secrecy of the key, so the key (or the password it is
-derived from) must never be stored in the code alongside the algorithm. A weak, well-known passphrase also defeats the brute-force protection of the KDF.
+What is wrong: The __main__ block hardcodes the password "correct horse battery staple" in the source code. This exact phrase comes from a famous xkcd comic and appears in every password-cracking wordlist. What an attacker could do: Anyone who reads the source code (for example, after it is pushed to GitHub) can decrypt every file encrypted with it, and an attacker running a dictionary attack against a stolen .enc file would guess it almost immediately. Lecture concept violated: Kerckhoffs's principle and key management. Security must depend only on the secrecy of the key, so the key (or the password it is derived from) must never be stored in the code alongside the algorithm. A weak, well-known passphrase also defeats the brute-force protection of the KDF.
 
 **Defect 2: Unverified plaintext is written to disk before authentication**
-What is wrong: decrypt_file writes decrypted chunks to a .partial file as it goes, and only checks the GCM tag at the end with finalize(). The code deletes the
-file if Python raises an exception, but if the process is killed, crashes, or loses power before cleanup, the unverified plaintext stays on disk, and other
-programs can read it while decryption is still running.
-What an attacker could do: GCM encrypts with counter mode, which is malleable, so an attacker who modifies the ciphertext can flip chosen bits of the plaintext.
-That tampered plaintext reaches disk before the tag check rejects it, and it could be read or used if cleanup never happens.
-Lecture concept violated: Integrity and authenticated encryption. A MAC or authentication tag must be verified before any decrypted data is used or released,
-as with the HMAC check in Part 2.
+What is wrong: decrypt_file writes decrypted chunks to a .partial file as it goes, and only checks the GCM tag at the end with finalize(). The code deletes the file if Python raises an exception, but if the process is killed, crashes, or loses power before cleanup, the unverified plaintext stays on disk, and other programs can read it while decryption is still running. What an attacker could do: GCM encrypts with counter mode, which is malleable, so an attacker who modifies the ciphertext can flip chosen bits of the plaintext. That tampered plaintext reaches disk before the tag check rejects it, and it could be read or used if cleanup never happens. Lecture concept violated: Integrity and authenticated encryption. A MAC or authentication tag must be verified before any decrypted data is used or released, as with the HMAC check in Part 2.
 
 **Defect 3: Output files are created with insecure permissions and a predictable temporary name**
-What is wrong: Both the encrypted output and the decrypted output are opened with open(path, "wb"), which uses the default umask (usually 0644), so the decrypted
-plaintext is readable by every user on the system. I confirmed this by running the code: the decrypted file was created with mode 0644. The temporary file name
-(output + ".partial") is predictable, and open() follows symbolic links.
-What an attacker could do: Another local user can read the decrypted secret directly. In a shared writable directory, an attacker could also pre-create a
-symlink at the predictable .partial path to make the program overwrite a different file.
-Lecture concept violated: Confidentiality and Linux access control (file permissions and chmod from the Linux lab). Decrypting a file must not undo its
-confidentiality by making the plaintext readable to other users.
+What is wrong: Both the encrypted output and the decrypted output are opened with open(path, "wb"), which uses the default umask (usually 0644), so
+the decrypted plaintext is readable by every user on the system. I confirmed this by running the code: the decrypted file was created with mode 0644. The temporary file name (output + ".partial") is predictable, and open() follows symbolic links.
+What an attacker could do: Another local user can read the decrypted secret directly. In a shared writable directory, an attacker could also pre-create a symlink at the predictable .partial path to make the program overwrite a different file. Lecture concept violated: Confidentiality and Linux access control (file permissions and chmod from the Linux lab). Decrypting a file must not undo its confidentiality by making the plaintext readable to other users.
 
 **Defect 4: scrypt work factor below current recommendations**
-What is wrong: scrypt uses N=2^15, r=8, p=1 (about 32 MiB per guess). Current OWASP guidance for scrypt is N=2^17 with r=8 and p=1 (about 128 MiB per guess).
-What an attacker could do: An attacker who steals an encrypted file can run an offline brute-force attack on the password about four times faster than with
-the recommended setting. This weakens the protection rather than breaking it, but it matters most for the human-chosen passwords this code is designed for.
-Lecture concept violated: Password-based key derivation and key stretching (the purpose of -pbkdf2 in Part 1.1). The KDF's cost is what makes guessing low-entropy
-passwords expensive, so it should follow current guidance.
+What is wrong: scrypt uses N=2^15, r=8, p=1 (about 32 MiB per guess). Current OWASP guidance for scrypt is N=2^17 with r=8 and p=1 (about 128 MiB per guess). What an attacker could do: An attacker who steals an encrypted file can run an offline brute-force attack on the password about four times faster than with the recommended setting. This weakens the protection rather than breaking it, but it matters most for the human-chosen passwords this code is designed for. Lecture concept violated: Password-based key derivation and key stretching (the purpose of -pbkdf2 in Part 1.1). The KDF's cost is what makes guessing low-entropy passwords expensive, so it should follow current guidance.
 
-**Additional hardening note:** The salt and nonce are not authenticated as associated data, and the file has no format or version marker. This is not currently
-exploitable, since changing the salt or nonce changes the key or the GCM computation and makes the tag check fail, but authenticating the header is standard
-practice and makes future format changes safer.
+**Additional hardening note:** The salt and nonce are not authenticated as associated data, and the file has no format or version marker. This is not currently exploitable, since changing the salt or nonce changes the key or the GCM computation and makes the tag check fail, but authenticating the header is standard practice and makes future format changes safer.
 
 
 
 
 
-### 7.3 Fix the Code
+# 7.3 Fix the Code
 
-**Change 1: Removed the hardcoded password.** The password is now typed at a hidden getpass prompt, confirmed when encrypting, and must be at least 12 characters.
-Why: A password stored in the source code is exposed to anyone who reads the code, and a famous phrase is among the first an attacker tries. This addresses
-Defect 1 (hardcoded, publicly known password).
+**Change 1: Removed the hardcoded password**
 
-**Change 2: Verify the tag before releasing any plaintext.** Decryption now uses the AESGCM one-shot API, whose decrypt() checks the authentication tag before
-returning any plaintext. Nothing is written to disk unless verification succeeds. Why: Tampered or unverified plaintext can never reach disk, even if the
-program crashes. The tradeoff is that the whole file is processed in memory, which is fine for the files in this project. This addresses Defect 2 (unverified
-plaintext written before authentication).
+What changed: The password is now typed at a hidden `getpass` prompt, confirmed when encrypting, and must be at least 12 characters.
 
-**Change 3: Private output files with safe temporary names.** Output is written to a temporary file created by tempfile.mkstemp (random name, mode 0600,
-exclusive creation), then moved into place atomically with os.replace, which keeps the 0600 permissions. Why: Only the owner can read the encrypted and decrypted
-files, and an attacker cannot predict or pre-create the temporary file or swap in a symlink. This addresses Defect 3 (insecure permissions and predictable temp file).
+Why: A password stored in the source code is exposed to anyone who reads the code, and a famous phrase is among the first an attacker tries.
 
-**Change 4: Stronger scrypt parameters.** N was raised from 2^15 to 2^17 (r=8, p=1), matching current OWASP guidance. Why: Each password guess now costs
-about four times more memory and time, which slows offline brute-force attacks. This addresses Defect 4 (weak KDF work factor).
+Fixes: Defect 1 (hardcoded, publicly known password).
 
-**Change 5 (hardening): Authenticated header with a version.** The file now starts with a magic value and version byte, and the full header (magic, version, salt,
-nonce) is passed to GCM as associated data. Why: Any change to the header is detected by the tag, and the format can be versioned safely in the future. This
-addresses the additional hardening note.
 
-**Demonstration:** Encrypting secret.txt and decrypting the result produced a file identical to the original (diff showed no differences), both output
-files were created with -rw------- permissions, and decrypting a copy with one modified byte failed with "Decryption failed: wrong password or the file was
-modified" without creating an output file.
 
+**Change 2: Verify the tag before releasing any plaintext**
+
+What changed: Decryption now uses the `AESGCM` one-shot API, whose `decrypt()` checks the authentication tag before returning any plaintext. Nothing is written to disk unless verification succeeds.
+
+Why: Tampered or unverified plaintext can never reach disk, even if the program crashes. The tradeoff is that the whole file is processed in memory, which is fine for the files in this project.
+
+Fixes: Defect 2 (unverified plaintext written before authentication).
+
+
+
+**Change 3: Private output files with safe temporary names**
+
+What changed: Output is written to a temporary file created by `tempfile.mkstemp` (random name, mode 0600, exclusive creation), then moved into place atomically with `os.replace`, which keeps the 0600 permissions.
+
+Why: Only the owner can read the encrypted and decrypted files, and an attacker cannot predict or pre-create the temporary file or swap in a symlink.
+
+Fixes: Defect 3 (insecure permissions and predictable temp file).
+
+
+
+**Change 4: Stronger scrypt parameters**
+
+What changed: N was raised from 2^15 to 2^17 (r=8, p=1), matching current OWASP guidance.
+
+Why: Each password guess now costs about four times more memory and time, which slows offline brute-force attacks.
+
+Fixes: Defect 4 (weak KDF work factor).
+
+
+
+**Change 5 (hardening): Authenticated header with a version**
+
+What changed: The file now starts with a magic value and version byte, and the full header (magic, version, salt, nonce) is passed to GCM as associated data.
+
+Why: Any change to the header is detected by the tag, and the format can be versioned safely in the future.
+
+Fixes: The additional hardening note.
+
+
+
+**Demonstration**
+
+Encrypting secret.txt and decrypting the result produced a file identical to the original (`diff` showed no differences), and both output files were created with `-rw-------` permissions. Decrypting a copy with one modified byte failed with "Decryption failed: wrong password or the file was modified" without creating an output file.
 
 
 
